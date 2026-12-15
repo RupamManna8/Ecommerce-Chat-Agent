@@ -1,0 +1,34 @@
+{
+  "name": "lum-chat-agent-server",
+  "version": "1.0.0",
+  "description": "Lum — LumGrid's LangGraph-powered e-commerce shopping assistant server",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "vitest run",
+    "test:ai": "vitest run",
+    "ai:index": "node scripts/maintenance.js",
+    "ai:evaluate": "node scripts/evaluation.js"
+  },
+  "dependencies": {
+    "@langchain/langgraph": "^1.0.0",
+    "bullmq": "^5.40.0",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "ioredis": "^5.5.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.5",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "supertest": "^7.0.0",
+    "vitest": "^3.0.5"
+  }
+}
