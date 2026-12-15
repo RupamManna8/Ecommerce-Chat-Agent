@@ -6,41 +6,94 @@ Lum is LumGrid’s standalone Node.js and Express shopping assistant server. It 
 
 ### High-level system overview
 
+```text
++-----------------------------------------------------------------------------------+
+|                        Client App (Storefront / API Consumer)                     |
++-----------------------------------------+-----------------------------------------+
+                                          | HTTPS + Cookie (token)
+                                          v
++-----------------------------------------------------------------------------------+
+|                        Express Server (server.js / app.js)                        |
+|   - /health               - /api/auth (register, login, logout, me)               |
+|   - /api/ai               - CORS (FRONTEND_URL) & Cookie / JSON (32kb)            |
++-----------------------------------------+-----------------------------------------+
+                                          |
+                                          v
++-----------------------------------------------------------------------------------+
+|                         Security & Request Guardrails (api/)                      |
+|  config/security.js (Origin/Referer) -> middlewares/isAuth.js (JWT Cookie)        |
+|  -> express-rate-limit (45/min) -> api/quota.js (10/day UTC, 50-char cap)         |
+|  -> api/deadline.js (10s timeout budget, disconnect abort, SSE stream)            |
+|  -> middlewares/isAdmin.js (Admin metrics & run inspection)                       |
++-----------------------------------------+-----------------------------------------+
+                                          |
+                                          v
++-----------------------------------------------------------------------------------+
+|                        LangGraph Agent Core (agent/graph.js)                      |
+|                                                                                   |
+|   [screen] --- (Greeting / Guardrail Block) ----------------------------+         |
+|      |                                                                  |         |
+|      +--- (Direct Account / Store Intent) ---+                          |         |
+|      |                                       v                          v         |
+|      +---> [plan] ----------------------> [tools] -----------------> [respond]    |
+|            (LLM / Fallback DAG)    ^     (Parallel Reads /     (Grounded Cards,   |
+|               |                    |      Approval Gate)        SSE Events,       |
+|               +--- (Follow-up) ----+                            History Save)     |
++------------------------------------+------------------------------------+---------+
+                                     |                                    |
+         +---------------------------+                                    |
+         v                                                                v
++---------------------------------------------+   +---------------------------------+
+|         Commerce & Retrieval Layer          |   |      External AI Providers      |
+|  - commerce/tools.js (Zod tool registry)    |   |  - AICredits Gateway            |
+|  - commerce/commerce.js (Cart, Wishlist,    |   |    (Planner, Wording, Embeds)   |
+|    Orders, Budget Optimizer, Compatibility) |   |  - Google Gemini API            |
+|  - retrieval/retrieval.js (Keyword + Atlas  |   |    (LLM & Embeddings)           |
+|    Vector/Search + RRF + Cohere Rerank)     |   |  - Cohere Rerank API (Optional) |
+|  - retrieval/indexing.js (BullMQ Worker)    |   +---------------------------------+
++----------------------+----------------------+
+                       |
+                       v
++-----------------------------------------------------------------------------------+
+|                              Storage & Caching Layer                              |
+|  - MongoDB / Atlas: users, products, orders, conversations, agent_runs, messages, |
+|    user_preferences, agent_feedback, ai_chat_quotas, tool_logs,                   |
+|    product_embeddings, knowledge_documents, knowledge_chunks                      |
+|  - Redis (Optional): query/embedding cache & BullMQ product-index queue           |
++-----------------------------------------------------------------------------------+
+```
+
 ```mermaid
-flowchart LR
-    Client["Client App (Storefront / API Consumer)"] -->|"HTTPS + Cookie (token)"| Express["Express Server (app.js / server.js)"]
+flowchart TD
+    Client["Client App (Storefront or API Consumer)"] -->|"HTTPS + Cookie (token)"| Express["Express Server (app.js / server.js)"]
 
-    subgraph Security["Security & Request Guardrails"]
-        OriginCheck["Origin & Sec-Fetch Check (config/security.js)"]
-        AuthMW["JWT Cookie Auth (middlewares/isAuth.js)"]
-        AdminMW["Admin Role Gate (middlewares/isAdmin.js)"]
-        Quota["Daily Quota & Rate Limit (api/quota.js)"]
-        Deadline["Request Deadline & SSE (api/deadline.js)"]
-    end
-
-    Express --> OriginCheck --> AuthMW --> Quota --> Deadline
     Express --> AuthRoutes["Auth Routes (/api/auth)"]
+    Express --> OriginCheck["Origin Check (config/security.js)"]
+    OriginCheck --> AuthMW["JWT Cookie Auth (middlewares/isAuth.js)"]
+    AuthMW --> Quota["Rate Limit & Daily Quota (api/quota.js)"]
+    Quota --> Deadline["Request Deadline & SSE (api/deadline.js)"]
     Deadline --> AIRoutes["AI Routes (/api/ai)"]
-    AIRoutes -->|"Admin Only"| AdminMW
+    AIRoutes -->|"Admin Only"| AdminMW["Admin Gate (middlewares/isAdmin.js)"]
 
     subgraph Agent["LangGraph Agent Core (agent/)"]
-        Screen["screen Node (Guard + Fast Intent)"]
-        Plan["plan Node (Structured Planner)"]
-        Tools["tools Node (Validated Execution)"]
-        Respond["respond Node (Grounded Reply + Wording)"]
-        Screen -->|"Greeting / Blocked"| Respond
-        Screen -->|"Direct Account / Store Intent"| Tools
+        Screen["screen (Guard & Fast Intent)"]
+        Plan["plan (Structured Planner)"]
+        Tools["tools (Validated Execution)"]
+        Respond["respond (Grounded Reply & Wording)"]
+
+        Screen -->|"Greeting or Blocked"| Respond
+        Screen -->|"Direct Account or Store Intent"| Tools
         Screen -->|"Needs LLM Plan"| Plan
         Plan -->|"Execute Tools"| Tools
-        Plan -->|"Clarify / Unsupported"| Respond
+        Plan -->|"Clarify or Unsupported"| Respond
         Tools -->|"Follow-up Needed"| Plan
         Tools -->|"Ready"| Respond
     end
 
-    AIRoutes --> Agent
+    AIRoutes --> Screen
 
-    subgraph Domain["Commerce & Retrieval"]
-        ToolReg["Tool Registry & Zod Schemas (commerce/tools.js)"]
+    subgraph Domain["Commerce and Retrieval"]
+        ToolReg["Tool Registry (commerce/tools.js)"]
         Commerce["Cart, Wishlist, Orders, Bundles (commerce/)"]
         Retrieval["Hybrid Search + RRF + Rerank (retrieval/retrieval.js)"]
         Indexer["BullMQ Index Worker (retrieval/indexing.js)"]
@@ -51,8 +104,8 @@ flowchart LR
     ToolReg --> Retrieval
 
     subgraph Providers["External AI Providers"]
-        AICredits["AICredits Gateway (Planner / Wording / Embeddings)"]
-        Gemini["Google Gemini API (LLM / Embeddings)"]
+        AICredits["AICredits Gateway"]
+        Gemini["Google Gemini API"]
         Cohere["Cohere Rerank API (Optional)"]
     end
 
@@ -63,9 +116,9 @@ flowchart LR
     Retrieval --> Gemini
     Retrieval --> Cohere
 
-    subgraph Storage["Data & Caching"]
-        Mongo["MongoDB / Atlas (Users, Products, Orders, Runs, Embeddings)"]
-        Redis["Redis (Query Cache & BullMQ Queue)"]
+    subgraph Storage["Data and Caching"]
+        Mongo["MongoDB / Atlas"]
+        Redis["Redis (Cache & BullMQ)"]
     end
 
     Commerce --> Mongo
